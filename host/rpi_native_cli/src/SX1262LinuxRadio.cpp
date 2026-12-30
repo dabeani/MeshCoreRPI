@@ -413,6 +413,8 @@ void SX1262LinuxRadio::sxClearDeviceErrors() {
 }
 
 void SX1262LinuxRadio::sxSetRxContinuous() {
+  // Explicit-header RX: always allow max payload (TX path sets it to the TX length).
+  sxSetPacketParams(255);
   uint8_t p[3] = {0xFF, 0xFF, 0xFF};
   spiCommand(0x82, p, 3);
   rx_mode = true;
@@ -548,8 +550,8 @@ void SX1262LinuxRadio::begin() {
   sxCalibrateImage(cfg.frequency_hz);
   sxSetTxParams(cfg.tx_power_dbm);
   sxSetModulation();
-  sxSetPacketParams(0);
-  sxSetBufferBase(0x00, 0x80);
+  sxSetPacketParams(255);
+  sxSetBufferBase(0x00, 0x00);
   sxSetDioIrqMask(static_cast<uint16_t>(IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT));
   sxClearIrq();
   if (cfg.txen_pin >= 0) gpioWrite(cfg.txen_pin, 0);
