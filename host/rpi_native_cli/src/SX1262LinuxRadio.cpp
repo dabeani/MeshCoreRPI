@@ -20,6 +20,9 @@
 namespace {
 constexpr uint16_t IRQ_TX_DONE = 0x0001;
 constexpr uint16_t IRQ_RX_DONE = 0x0002;
+constexpr uint16_t IRQ_PREAMBLE_DETECTED = 0x0004;
+constexpr uint16_t IRQ_HEADER_VALID = 0x0010;
+constexpr uint16_t IRQ_HEADER_ERR = 0x0020;
 constexpr uint16_t IRQ_CRC_ERR = 0x0040;
 constexpr uint16_t IRQ_TIMEOUT = 0x0200;
 constexpr uint16_t NUM_NOISE_FLOOR_SAMPLES = 64;
@@ -552,7 +555,8 @@ void SX1262LinuxRadio::begin() {
   sxSetModulation();
   sxSetPacketParams(255);
   sxSetBufferBase(0x00, 0x00);
-  sxSetDioIrqMask(static_cast<uint16_t>(IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT));
+  sxSetDioIrqMask(static_cast<uint16_t>(IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT |
+                                        IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_HEADER_ERR));
   sxClearIrq();
   if (cfg.txen_pin >= 0) gpioWrite(cfg.txen_pin, 0);
   if (cfg.rxen_pin >= 0) gpioWrite(cfg.rxen_pin, 1);
@@ -664,7 +668,31 @@ bool SX1262LinuxRadio::isInRecvMode() const {
 }
 
 bool SX1262LinuxRadio::isReceiving() {
-  return gpioRead(cfg.busy_pin) != 0;
+  // Listen-before-talk: BUSY pin only reflects SPI command state, not RF activity.
+  if (!isInRecvMode()) return false;
+  const uint16_t irq = sxGetIrq();
+  if ((irq & IRQ_RX_DONE) != 0) return true;  // packet waiting to be read
+  if ((irq & IRQ_HEADER_ERR) != 0) {
+    // False preamble / corrupted header: drop stale flags so we don't block TX forever.
+    sxClearIrq(static_cast<uint16_t>(IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_HEADER_ERR));
+    return false;
+  }
+  if ((irq & (IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID)) != 0) {
+    const auto now = std::chrono::steady_clock::now();
+    if (preamble_seen_at == std::chrono::steady_clock::time_point{}) {
+      preamble_seen_at = now;
+    } else if (now - preamble_seen_at > std::chrono::milliseconds(static_cast<int>(getEstAirtimeFor(255)) + 500)) {
+      // Preamble flag stuck longer than the longest possible packet: false detect, clear it.
+      sxClearIrq(static_cast<uint16_t>(IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_HEADER_ERR));
+      preamble_seen_at = {};
+      return false;
+    }
+    return true;
+  }
+  preamble_seen_at = {};
+  // Channel activity check: instantaneous RSSI clearly above the noise floor.
+  const float rssi = sxReadInstantRssi();
+  return rssi > noise_floor + static_cast<float>(noise_threshold);
 }
 
 void SX1262LinuxRadio::loop() {

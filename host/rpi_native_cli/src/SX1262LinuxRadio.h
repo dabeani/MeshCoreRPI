@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 
 #include "LinuxRadioBase.h"
 
@@ -47,6 +48,7 @@ private:
   float last_rssi = -120.0f;
   float last_snr = 0.0f;
   float noise_floor = -120.0f;
+  std::chrono::steady_clock::time_point preamble_seen_at{};
   uint32_t recv_error_events = 0;
   int16_t noise_threshold = 0;
   uint16_t floor_samples = 0;
