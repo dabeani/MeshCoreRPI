@@ -530,6 +530,8 @@ void SX1262LinuxRadio::begin() {
   sxSetBufferBase(0x00, 0x80);
   sxSetDioIrqMask(static_cast<uint16_t>(IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_TIMEOUT));
   sxClearIrq();
+  if (cfg.txen_pin >= 0) gpioWrite(cfg.txen_pin, 0);
+  if (cfg.rxen_pin >= 0) gpioWrite(cfg.rxen_pin, 1);
   sxSetRxContinuous();
 
   noise_threshold = DEFAULT_SAMPLING_THRESHOLD;
