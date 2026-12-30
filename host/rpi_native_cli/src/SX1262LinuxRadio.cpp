@@ -26,6 +26,10 @@ constexpr uint16_t IRQ_HEADER_ERR = 0x0020;
 constexpr uint16_t IRQ_CRC_ERR = 0x0040;
 constexpr uint16_t IRQ_TIMEOUT = 0x0200;
 constexpr uint16_t NUM_NOISE_FLOOR_SAMPLES = 64;
+constexpr int RX_RESTART_INTERVAL_MS = 30000;
+constexpr int RX_SETTLE_MS = 30;
+constexpr int AGC_LATCH_MS = 250;
+constexpr float AGC_LATCH_DB = 12.0f;
 constexpr int16_t DEFAULT_SAMPLING_THRESHOLD = 14;
 
 std::string gpioPath(int pin, const std::string& node) {
@@ -416,11 +420,15 @@ void SX1262LinuxRadio::sxClearDeviceErrors() {
 }
 
 void SX1262LinuxRadio::sxSetRxContinuous() {
+  // Leave RX first: re-issuing SetRx while already receiving does not reset a latched AGC.
+  sxSetStandby();
   // Explicit-header RX: always allow max payload (TX path sets it to the TX length).
   sxSetPacketParams(255);
   uint8_t p[3] = {0xFF, 0xFF, 0xFF};
   spiCommand(0x82, p, 3);
   rx_mode = true;
+  rx_started_at = std::chrono::steady_clock::now();
+  rx_high_since = rx_started_at;
 }
 
 void SX1262LinuxRadio::sxSetTx() {
@@ -587,7 +595,9 @@ int SX1262LinuxRadio::recvRaw(uint8_t* bytes, int sz) {
   const uint16_t irq = sxGetIrq();
   if ((irq & IRQ_RX_DONE) == 0) {
     // Keep ambient noise estimate alive while idling in RX mode.
-    sxUpdateNoiseFloor(sxReadInstantRssi());
+    if (rxSettled()) {
+      sxUpdateNoiseFloor(sxReadInstantRssi());
+    }
 
     if ((irq & (IRQ_CRC_ERR | IRQ_TIMEOUT)) != 0) {
       recv_error_events++;
@@ -674,7 +684,8 @@ bool SX1262LinuxRadio::isReceiving() {
   if ((irq & IRQ_RX_DONE) != 0) return true;  // packet waiting to be read
   if ((irq & IRQ_HEADER_ERR) != 0) {
     // False preamble / corrupted header: drop stale flags so we don't block TX forever.
-    sxClearIrq(static_cast<uint16_t>(IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_HEADER_ERR));
+    preamble_seen_at = {};
+    resetAGC();
     return false;
   }
   if ((irq & (IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID)) != 0) {
@@ -683,8 +694,8 @@ bool SX1262LinuxRadio::isReceiving() {
       preamble_seen_at = now;
     } else if (now - preamble_seen_at > std::chrono::milliseconds(static_cast<int>(getEstAirtimeFor(255)) + 500)) {
       // Preamble flag stuck longer than the longest possible packet: false detect, clear it.
-      sxClearIrq(static_cast<uint16_t>(IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_HEADER_ERR));
       preamble_seen_at = {};
+      resetAGC();
       return false;
     }
     return true;
@@ -695,9 +706,33 @@ bool SX1262LinuxRadio::isReceiving() {
   return rssi > noise_floor + static_cast<float>(noise_threshold);
 }
 
+bool SX1262LinuxRadio::rxSettled() const {
+  // Right after SetRx the chip reports a meaningless RSSI (about -125 dBm).
+  return std::chrono::steady_clock::now() - rx_started_at > std::chrono::milliseconds(RX_SETTLE_MS);
+}
+
 void SX1262LinuxRadio::loop() {
-  if (!isInRecvMode()) {
+  if (!isInRecvMode() || !rxSettled()) {
     return;
+  }
+
+  // AGC watchdog. A latched AGC shows as a jump of the idle RSSI that never ends; restarting RX
+  // clears it. The baseline creeps up, so that real, lasting noise is accepted after a while.
+  const auto now = std::chrono::steady_clock::now();
+  if ((sxGetIrq() & (IRQ_RX_DONE | IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID)) == 0) {
+    const float level = sxReadInstantRssi();
+    rx_baseline = std::min(level, rx_baseline + 0.002f);
+    if (level < rx_baseline + AGC_LATCH_DB) {
+      rx_high_since = now;
+    }
+    const bool latched = now - rx_high_since > std::chrono::milliseconds(AGC_LATCH_MS);
+    if (latched ||
+        now - rx_started_at > std::chrono::milliseconds(RX_RESTART_INTERVAL_MS)) {
+      resetAGC();
+      return;
+    }
+  } else {
+    rx_high_since = now;
   }
 
   if (floor_samples >= NUM_NOISE_FLOOR_SAMPLES) {
