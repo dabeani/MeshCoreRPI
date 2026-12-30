@@ -87,6 +87,16 @@ int SX127xLinuxRadio::toSysfsPin(int pin) {
         int base = -1;
         if (!(base_file >> base)) continue;
 
+        // Prefer the SoC header pin controller (RPi 5: pinctrl-rp1, RPi 4/3: pinctrl-bcm*)
+        {
+          std::ifstream label_file("/sys/class/gpio/" + name + "/label");
+          std::string label;
+          if (label_file >> label && (label.rfind("pinctrl-", 0) == 0)) {
+            min_base = base;
+            break;
+          }
+        }
+
         if (base == 0) {
           min_base = 0;
           break;

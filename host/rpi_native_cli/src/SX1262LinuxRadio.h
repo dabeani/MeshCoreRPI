@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 
 #include "LinuxRadioBase.h"
 
@@ -47,12 +48,17 @@ private:
   float last_rssi = -120.0f;
   float last_snr = 0.0f;
   float noise_floor = -120.0f;
+  std::chrono::steady_clock::time_point preamble_seen_at{};
+  std::chrono::steady_clock::time_point rx_started_at{};
+  std::chrono::steady_clock::time_point rx_high_since{};
+  float rx_baseline = 0.0f;
   uint32_t recv_error_events = 0;
   int16_t noise_threshold = 0;
   uint16_t floor_samples = 0;
   int32_t floor_sample_sum = 0;
   int sysfs_gpio_base = -1;
 
+  bool rxSettled() const;
   void openSpi();
   void spiTransfer(const uint8_t* tx, uint8_t* rx, size_t len);
   int toSysfsPin(int pin);
@@ -73,6 +79,7 @@ private:
   void sxSetPacketTypeLora();
   void sxSetSyncWord(uint16_t sync_word);
   void sxSetDio2AsRfSwitchCtrl(bool enable);
+  void sxCalibrateImage(uint32_t freq_hz);
   void sxSetDio3AsTcxoCtrl(uint8_t voltage, uint32_t delay_us);
   void sxSetRfFrequency(int hz);
   void sxSetBufferBase(uint8_t tx_base, uint8_t rx_base);
