@@ -335,7 +335,8 @@ void radio_set_driver(const char* driver_name) {
 }
 
 void radio_set_params(float freq, float bw, uint8_t sf, uint8_t cr) {
-  radio_driver.setRuntimeRadio(freq, bw, sf, cr, 22);
+  // Keep the configured TX power: a change of frequency/BW/SF/CR must not raise it.
+  radio_driver.setRuntimeRadio(freq, bw, sf, cr, static_cast<int8_t>(g_cfg.tx_power_dbm));
 }
 
 void radio_set_tx_power(int8_t dbm) {
